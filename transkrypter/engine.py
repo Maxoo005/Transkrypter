@@ -23,6 +23,10 @@ LANGUAGES = {
     "Wykryj automatycznie": None,
     "Angielski": "en",
     "Niemiecki": "de",
+    "Ukraiński": "uk",
+    "Rosyjski": "ru",
+    "Hiszpański": "es",
+    "Francuski": "fr",
 }
 
 
