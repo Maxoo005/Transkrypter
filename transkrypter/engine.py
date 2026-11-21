@@ -96,6 +96,8 @@ class Transcriber:
             language=language,
             beam_size=5,
             vad_filter=True,  # pomija ciszę - kluczowe przy bardzo długich nagraniach
+            vad_parameters={"min_silence_duration_ms": 700},
+            condition_on_previous_text=False,  # mniej "zapętleń" w długich plikach
         )
         tr = Transcript(source=path, language=info.language, duration=info.duration, model=model_name)
         on_status(f"Transkrypcja ({'GPU' if self.device == 'cuda' else 'CPU'}, język: {info.language})…")
