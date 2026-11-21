@@ -2,12 +2,40 @@
 from __future__ import annotations
 
 import os
+import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from faster_whisper import WhisperModel
+
+
+def _register_cuda_dlls() -> None:
+    """Dodaje katalogi z DLL-kami CUDA (cuBLAS, cuDNN) do ścieżki wyszukiwania."""
+    if os.name != "nt":
+        return
+    roots: list[Path] = []
+    if getattr(sys, "frozen", False):
+        roots.append(Path(sys._MEIPASS) / "nvidia")  # type: ignore[attr-defined]
+    try:
+        import nvidia  # type: ignore
+
+        roots.extend(Path(p) for p in nvidia.__path__)
+    except Exception:
+        pass
+    for root in roots:
+        for bin_dir in root.glob("*/bin"):
+            if any(bin_dir.glob("*.dll")):
+                try:
+                    os.add_dll_directory(str(bin_dir))
+                except OSError:
+                    pass
+                os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+
+
+_register_cuda_dlls()
+
+from faster_whisper import WhisperModel  # noqa: E402
 
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Transkrypter"
 MODELS_DIR = APP_DIR / "models"
