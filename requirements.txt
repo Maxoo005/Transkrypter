@@ -2,3 +2,4 @@ faster-whisper==1.2.1
 av<16
 nvidia-cublas-cu12
 nvidia-cudnn-cu12==9.*
+fpdf2
