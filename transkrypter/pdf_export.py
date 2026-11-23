@@ -1,4 +1,4 @@
-"""Eksport transkrypcji do PDF (z polskimi znakami)."""
+"""Eksport transkrypcji do PDF (z polskimi znakami) i TXT."""
 from __future__ import annotations
 
 import datetime as dt
@@ -96,4 +96,17 @@ def export_pdf(tr: Transcript, out: Path, title: str, timestamps: bool = True) -
 
     out.parent.mkdir(parents=True, exist_ok=True)
     pdf.output(str(out))
+    return out
+
+
+def render_text(tr: Transcript, timestamps: bool = True) -> str:
+    blocks = []
+    for para in group_paragraphs(tr.segments):
+        text = " ".join(s.text for s in para).strip()
+        blocks.append(f"[{fmt_time(para[0].start)}] {text}" if timestamps else text)
+    return "\n\n".join(blocks) + "\n"
+
+
+def export_txt(tr: Transcript, out: Path, timestamps: bool = True) -> Path:
+    out.write_text(render_text(tr, timestamps), encoding="utf-8")
     return out
