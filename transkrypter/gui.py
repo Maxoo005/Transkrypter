@@ -10,7 +10,7 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from .engine import LANGUAGES, MODELS, Transcriber, Transcript, fmt_time
+from .engine import LANGUAGES, MODELS, Cancelled, Transcriber, Transcript, fmt_time
 from .pdf_export import export_pdf, export_txt, render_text
 
 AUDIO_EXT = {
@@ -81,8 +81,10 @@ class App(ctk.CTk):
         self.progress = ctk.CTkProgressBar(run)
         self.progress.set(0)
         self.progress.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(10, 4))
+        self.cancel_btn = ctk.CTkButton(run, text="Anuluj", command=self.do_cancel, width=90, state="disabled", **GREY)
+        self.cancel_btn.grid(row=0, column=2, padx=(0, 10), pady=(10, 4))
         self.status = ctk.CTkLabel(run, text="Wybierz nagranie z dysku.", anchor="w")
-        self.status.grid(row=1, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 8))
+        self.status.grid(row=1, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 8))
 
         # podgląd
         self.preview = ctk.CTkTextbox(self, wrap="word", font=ctk.CTkFont(size=13))
@@ -109,7 +111,7 @@ class App(ctk.CTk):
 
     def set_file(self, path: Path) -> None:
         if self.worker and self.worker.is_alive():
-            messagebox.showinfo("Trwa transkrypcja", "Poczekaj na koniec transkrypcji.")
+            messagebox.showinfo("Trwa transkrypcja", "Poczekaj na koniec albo kliknij Anuluj.")
             return
         self.file = path
         size_mb = path.stat().st_size / 1_048_576
@@ -126,9 +128,14 @@ class App(ctk.CTk):
         self.progress.set(0)
         for b in (self.pdf_btn, self.txt_btn, self.start_btn):
             b.configure(state="disabled")
+        self.cancel_btn.configure(state="normal")
         args = (self.file, MODELS[self.model.get()], LANGUAGES[self.lang.get()])
         self.worker = threading.Thread(target=self._work, args=args, daemon=True)
         self.worker.start()
+
+    def do_cancel(self) -> None:
+        self.cancel.set()
+        self.status.configure(text="Anulowanie…")
 
     def _work(self, path: Path, model: str, lang: str | None) -> None:
         try:
@@ -139,6 +146,8 @@ class App(ctk.CTk):
                 cancel=self.cancel,
             )
             self.events.put(("done", tr))
+        except Cancelled:
+            self.events.put(("cancelled",))
         except Exception as e:
             traceback.print_exc()
             self.events.put(("error", str(e)))
@@ -158,6 +167,9 @@ class App(ctk.CTk):
                     self.status.configure(text=f"Pracuję…  {frac * 100:.0f}%")
                 elif kind == "done":
                     self._done(ev[1])
+                elif kind == "cancelled":
+                    self.status.configure(text="Anulowano.")
+                    self._finish()
                 elif kind == "error":
                     self.status.configure(text="❌ Błąd – szczegóły w okienku.")
                     self._finish()
@@ -177,6 +189,7 @@ class App(ctk.CTk):
 
     def _finish(self) -> None:
         self.start_btn.configure(state="normal")
+        self.cancel_btn.configure(state="disabled")
 
     # ---------- zapis ----------
     def save_pdf(self) -> None:
