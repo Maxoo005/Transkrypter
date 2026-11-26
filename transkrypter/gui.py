@@ -9,6 +9,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from .engine import LANGUAGES, MODELS, Cancelled, Transcriber, Transcript, fmt_time
 from .pdf_export import export_pdf, export_txt, render_text
@@ -24,9 +25,10 @@ AUDIO_TYPES = [
 GREY = {"fg_color": "gray40", "hover_color": "gray30"}
 
 
-class App(ctk.CTk):
+class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def __init__(self) -> None:
         super().__init__()
+        self.TkdndVersion = TkinterDnD._require(self)
         ctk.set_appearance_mode("system")
         ctk.set_default_color_theme("blue")
         self.title("Transkrypter – głosówka → PDF")
@@ -41,6 +43,7 @@ class App(ctk.CTk):
         self.result: Transcript | None = None
 
         self._build()
+        self._register_drop(self)
         self.after(100, self._poll)
 
     # ---------- UI ----------
@@ -49,15 +52,21 @@ class App(ctk.CTk):
         self.grid_rowconfigure(3, weight=1)
         pad = {"padx": 16, "pady": (12, 0)}
 
-        # wybór pliku
-        self.drop = ctk.CTkFrame(self, corner_radius=12)
+        # strefa upuszczania
+        self.drop = ctk.CTkFrame(self, border_width=2, border_color="gray50", corner_radius=12)
         self.drop.grid(row=0, column=0, sticky="ew", **pad)
         self.drop.grid_columnconfigure(0, weight=1)
-        ctk.CTkButton(self.drop, text="📂  Wybierz nagranie…", command=self.pick_file, width=190).grid(
-            row=0, column=0, pady=(14, 6)
+        self.drop_lbl = ctk.CTkLabel(
+            self.drop, text="⬇  Przeciągnij tutaj nagranie",
+            font=ctk.CTkFont(size=17, weight="bold"),
+        )
+        self.drop_lbl.grid(row=0, column=0, pady=(16, 2))
+        ctk.CTkLabel(self.drop, text="albo", text_color="gray55").grid(row=1, column=0)
+        ctk.CTkButton(self.drop, text="📂  Wybierz z dysku…", command=self.pick_file, width=190).grid(
+            row=2, column=0, pady=(2, 6)
         )
         self.file_lbl = ctk.CTkLabel(self.drop, text="Nie wybrano pliku", text_color="gray55")
-        self.file_lbl.grid(row=1, column=0, pady=(0, 12))
+        self.file_lbl.grid(row=3, column=0, pady=(0, 12))
 
         # opcje
         opts = ctk.CTkFrame(self)
@@ -83,7 +92,7 @@ class App(ctk.CTk):
         self.progress.grid(row=0, column=1, sticky="ew", padx=(0, 10), pady=(10, 4))
         self.cancel_btn = ctk.CTkButton(run, text="Anuluj", command=self.do_cancel, width=90, state="disabled", **GREY)
         self.cancel_btn.grid(row=0, column=2, padx=(0, 10), pady=(10, 4))
-        self.status = ctk.CTkLabel(run, text="Wybierz nagranie z dysku.", anchor="w")
+        self.status = ctk.CTkLabel(run, text="Przeciągnij plik albo wybierz go z dysku.", anchor="w")
         self.status.grid(row=1, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 8))
 
         # podgląd
@@ -103,6 +112,38 @@ class App(ctk.CTk):
         )
         self.pdf_btn.grid(row=0, column=2)
 
+    # ---------- przeciąganie plików ----------
+    def _register_drop(self, widget) -> None:
+        try:
+            widget.drop_target_register(DND_FILES)
+            widget.dnd_bind("<<DropEnter>>", self._drop_enter)
+            widget.dnd_bind("<<DropLeave>>", self._drop_leave)
+            widget.dnd_bind("<<Drop>>", self._on_drop)
+        except Exception:
+            pass
+        for child in widget.winfo_children():
+            self._register_drop(child)
+
+    def _drop_enter(self, event):
+        self.drop.configure(border_color="#2563eb")
+        return event.action
+
+    def _drop_leave(self, event):
+        self.drop.configure(border_color="gray50")
+        return event.action
+
+    def _on_drop(self, event):
+        self._drop_leave(event)
+        paths = [Path(p) for p in self.tk.splitlist(event.data)]
+        files = [p for p in paths if p.is_file()]
+        if not files:
+            return event.action
+        audio = [p for p in files if p.suffix.lower() in AUDIO_EXT]
+        self.set_file(audio[0] if audio else files[0])
+        if len(files) > 1:
+            self.status.configure(text=f"Upuszczono {len(files)} plików – wzięto pierwszy: {self.file.name}")
+        return event.action
+
     # ---------- akcje ----------
     def pick_file(self) -> None:
         p = filedialog.askopenfilename(title="Wybierz nagranie", filetypes=AUDIO_TYPES)
@@ -116,8 +157,10 @@ class App(ctk.CTk):
         self.file = path
         size_mb = path.stat().st_size / 1_048_576
         self.file_lbl.configure(text=f"🎧  {path.name}  ({size_mb:.1f} MB)", text_color=("gray10", "gray90"))
+        self.drop_lbl.configure(text="✔  Plik gotowy – możesz przeciągnąć inny")
         self.start_btn.configure(state="normal")
-        self.status.configure(text="Gotowe do transkrypcji. Kliknij „Transkrybuj”.")
+        warn = "" if path.suffix.lower() in AUDIO_EXT else "  (nietypowe rozszerzenie – spróbuję mimo to)"
+        self.status.configure(text="Gotowe do transkrypcji. Kliknij „Transkrybuj”." + warn)
 
     def start(self) -> None:
         if not self.file:
