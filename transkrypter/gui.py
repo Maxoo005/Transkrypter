@@ -204,6 +204,9 @@ class App(ctk.CTk):
         try:
             export_pdf(self.result, Path(out), title=f"Transkrypcja: {self.result.source.stem}",
                        timestamps=bool(self.ts.get()))
+        except PermissionError:
+            messagebox.showerror("Błąd zapisu PDF", "Nie można zapisać – plik jest pewnie otwarty w innym programie.")
+            return
         except Exception as e:
             messagebox.showerror("Błąd zapisu PDF", str(e))
             return
