@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import queue
 import threading
+import time
 import traceback
 from pathlib import Path
 from tkinter import filedialog, messagebox
@@ -41,6 +42,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.worker: threading.Thread | None = None
         self.file: Path | None = None
         self.result: Transcript | None = None
+        self.started_at = 0.0
 
         self._build()
         self._register_drop(self)
@@ -169,6 +171,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.cancel.clear()
         self._set_preview("")
         self.progress.set(0)
+        self.started_at = 0.0
         for b in (self.pdf_btn, self.txt_btn, self.start_btn):
             b.configure(state="disabled")
         self.cancel_btn.configure(state="normal")
@@ -203,11 +206,18 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 if kind == "status":
                     self.status.configure(text=ev[1])
                 elif kind == "progress":
+                    if not self.started_at:
+                        self.started_at = time.time()
                     frac, seg = ev[1], ev[2]
                     if seg.text:
                         self._append(f"[{fmt_time(seg.start)}] {seg.text}\n")
                     self.progress.set(frac)
-                    self.status.configure(text=f"Pracuję…  {frac * 100:.0f}%")
+                    elapsed = time.time() - self.started_at
+                    eta = elapsed / frac - elapsed if frac > 0.02 else 0
+                    parts = [f"{frac * 100:.0f}%"]
+                    if eta:
+                        parts.append(f"pozostało ok. {fmt_time(eta)}")
+                    self.status.configure(text="Pracuję…  " + "  •  ".join(parts))
                 elif kind == "done":
                     self._done(ev[1])
                 elif kind == "cancelled":
@@ -224,7 +234,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def _done(self, tr: Transcript) -> None:
         self.result = tr
         self.progress.set(1)
-        self.status.configure(text=f"✅ Gotowe! {fmt_time(tr.duration)} nagrania. Kliknij „Zapisz PDF”.")
+        took = time.time() - self.started_at if self.started_at else 0
+        self.status.configure(
+            text=f"✅ Gotowe! {fmt_time(tr.duration)} nagrania w {fmt_time(took)}. Kliknij „Zapisz PDF”."
+        )
         self._finish()
         self.pdf_btn.configure(state="normal")
         self.txt_btn.configure(state="normal")
