@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import queue
+import sys
 import threading
 import time
 import traceback
@@ -35,6 +36,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.title("Transkrypter – głosówka → PDF")
         self.geometry("880x700")
         self.minsize(700, 560)
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        icon = base / "assets" / "icon.ico"
+        if icon.exists():
+            self.iconbitmap(str(icon))
 
         self.transcriber = Transcriber()
         self.events: queue.Queue = queue.Queue()
