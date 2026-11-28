@@ -5,3 +5,4 @@ nvidia-cudnn-cu12==9.*
 fpdf2
 customtkinter
 tkinterdnd2
+pyinstaller
