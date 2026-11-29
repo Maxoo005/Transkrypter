@@ -1,13 +1,14 @@
-"""Silnik transkrypcji oparty o faster-whisper (lokalnie, GPU z fallbackiem na CPU)."""
+"""Silnik transkrypcji oparty o faster-whisper (lokalnie, GPU z fallbackiem na CPU)
++ rozpoznawanie mówców (sherpa-onnx, CPU) liczone równolegle."""
 from __future__ import annotations
 
 import os
+import string
 import sys
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-
 
 
 def _register_cuda_dlls() -> None:
@@ -36,6 +37,9 @@ def _register_cuda_dlls() -> None:
 _register_cuda_dlls()
 
 from faster_whisper import WhisperModel  # noqa: E402
+from faster_whisper.audio import decode_audio  # noqa: E402
+
+from .diarize import SpeakerLookup, diarize  # noqa: E402
 
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Transkrypter"
 MODELS_DIR = APP_DIR / "models"
@@ -57,9 +61,28 @@ LANGUAGES = {
     "Francuski": "fr",
 }
 
+# None = bez rozpoznawania mówców, 0 = wykryj liczbę osób automatycznie
+SPEAKER_MODES = {
+    "Rozpoznaj automatycznie": 0,
+    "Wyłączone": None,
+    "2 osoby": 2,
+    "3 osoby": 3,
+    "4 osoby": 4,
+    "5 osób": 5,
+    "6 osób": 6,
+}
+
 
 @dataclass
 class Segment:
+    start: float
+    end: float
+    text: str
+    speaker: int | None = None
+
+
+@dataclass
+class Word:
     start: float
     end: float
     text: str
@@ -72,14 +95,86 @@ class Transcript:
     duration: float
     model: str
     segments: list[Segment] = field(default_factory=list)
+    turns: list[Segment] = field(default_factory=list)  # wypowiedzi (z mówcą, jeśli rozpoznano)
+    speaker_names: dict[int, str] = field(default_factory=dict)
 
     @property
     def text(self) -> str:
         return " ".join(s.text for s in self.segments).strip()
 
+    @property
+    def has_speakers(self) -> bool:
+        return bool(self.speaker_names)
+
+    def speaker_stats(self) -> dict[int, float]:
+        """Łączny czas mówienia każdej osoby (s)."""
+        stats: dict[int, float] = {}
+        for t in self.turns:
+            if t.speaker is not None:
+                stats[t.speaker] = stats.get(t.speaker, 0.0) + (t.end - t.start)
+        return stats
+
+    def name(self, speaker: int | None) -> str:
+        return self.speaker_names.get(speaker, "?") if speaker is not None else ""
+
 
 class Cancelled(Exception):
     pass
+
+
+def letter(i: int) -> str:
+    letters = string.ascii_uppercase
+    return letters[i] if i < len(letters) else f"{letters[i // 26 - 1]}{letters[i % 26]}"
+
+
+def default_names(tr: Transcript) -> dict[int, str]:
+    """Osoba A/B/C wg kolejności pojawienia się w nagraniu."""
+    order: list[int] = []
+    for t in tr.turns:
+        if t.speaker is not None and t.speaker not in order:
+            order.append(t.speaker)
+    return {spk: f"Osoba {letter(i)}" for i, spk in enumerate(order)}
+
+
+def _sentences(words: list[Word], max_gap: float = 1.5) -> list[list[Word]]:
+    """Dzieli słowa na zdania (kropka/pytajnik/wykrzyknik albo dłuższa pauza)."""
+    out: list[list[Word]] = []
+    cur: list[Word] = []
+    for w in words:
+        if cur and w.start - cur[-1].end > max_gap:
+            out.append(cur)
+            cur = []
+        cur.append(w)
+        if w.text.strip().endswith((".", "?", "!", "…")):
+            out.append(cur)
+            cur = []
+    if cur:
+        out.append(cur)
+    return out
+
+
+def build_turns(words: list[Word], lookup: SpeakerLookup, max_gap: float = 2.5) -> list[Segment]:
+    """Każde zdanie dostaje mówcę, który mówi przez większość jego słów (głosowanie
+    ważone długością słów - odporne na nieostre granice), a kolejne zdania tej samej
+    osoby łączymy w wypowiedź."""
+    turns: list[Segment] = []
+    for sent in _sentences(words):
+        votes: dict[int | None, float] = {}
+        for w in sent:
+            spk = lookup.at((w.start + w.end) / 2)
+            votes[spk] = votes.get(spk, 0.0) + max(w.end - w.start, 0.05)
+        spk = max(votes, key=votes.get)
+        text = "".join(w.text for w in sent)
+        start, end = sent[0].start, sent[-1].end
+        last = turns[-1] if turns else None
+        if last and last.speaker == spk and start - last.end <= max_gap:
+            last.text += text
+            last.end = end
+        else:
+            turns.append(Segment(start, end, text, spk))
+    for t in turns:
+        t.text = t.text.strip()
+    return [t for t in turns if t.text]
 
 
 class Transcriber:
@@ -120,27 +215,65 @@ class Transcriber:
         on_status: Callable[[str], None],
         on_progress: Callable[[float, Segment], None],
         cancel: threading.Event,
+        speakers: int | None = None,
+        on_diar_progress: Callable[[float], None] = lambda f: None,
     ) -> Transcript:
+        diar_result: dict = {}
+        diar_thread: threading.Thread | None = None
+        if speakers is not None:
+            on_status("Wczytywanie nagrania…")
+            audio = decode_audio(str(path), sampling_rate=16000)
+
+            def run_diar() -> None:
+                try:
+                    diar_result["spans"] = diarize(audio, speakers or None, on_diar_progress, cancel)
+                except Exception as e:  # noqa: BLE001
+                    diar_result["error"] = e
+
+            diar_thread = threading.Thread(target=run_diar, daemon=True)
+            diar_thread.start()
+            source = audio  # nie dekodujemy pliku drugi raz
+        else:
+            source = str(path)
+
         model = self.load(model_name, on_status)
         on_status("Analiza nagrania…")
         segments, info = model.transcribe(
-            str(path),
+            source,
             language=language,
             beam_size=5,
             vad_filter=True,  # pomija ciszę - kluczowe przy bardzo długich nagraniach
             vad_parameters={"min_silence_duration_ms": 700},
             condition_on_previous_text=False,  # mniej "zapętleń" w długich plikach
+            word_timestamps=speakers is not None,
         )
         tr = Transcript(source=path, language=info.language, duration=info.duration, model=model_name)
         on_status(f"Transkrypcja ({'GPU' if self.device == 'cuda' else 'CPU'}, język: {info.language})…")
+        words: list[Word] = []
         for s in segments:  # generator - segmenty przychodzą na bieżąco
             if cancel.is_set():
                 raise Cancelled()
             seg = Segment(s.start, s.end, s.text.strip())
             if seg.text:
                 tr.segments.append(seg)
+                if s.words:
+                    words.extend(Word(w.start, w.end, w.word) for w in s.words)
             frac = min(s.end / info.duration, 1.0) if info.duration else 0.0
             on_progress(frac, seg)
+
+        if diar_thread is None:
+            tr.turns = [Segment(s.start, s.end, s.text) for s in tr.segments]
+            return tr
+
+        if diar_thread.is_alive():
+            on_status("Transkrypcja gotowa – kończę rozpoznawanie mówców…")
+        diar_thread.join()
+        if cancel.is_set():
+            raise Cancelled()
+        if "error" in diar_result:
+            raise RuntimeError(f"Rozpoznawanie mówców nie powiodło się: {diar_result['error']}")
+        tr.turns = build_turns(words, SpeakerLookup(diar_result["spans"]))
+        tr.speaker_names = default_names(tr)
         return tr
 
 
