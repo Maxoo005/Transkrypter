@@ -172,6 +172,17 @@ def build_turns(words: list[Word], lookup: SpeakerLookup, max_gap: float = 2.5) 
             last.end = end
         else:
             turns.append(Segment(start, end, text, spk))
+    # wygładzenie: pojedyncze 1-2 słowa przypisane innej osobie w środku cudzej wypowiedzi
+    # to zwykle błąd na granicy – doklejamy je do sąsiada
+    i = 1
+    while i < len(turns) - 1:
+        t, prev, nxt = turns[i], turns[i - 1], turns[i + 1]
+        if prev.speaker == nxt.speaker != t.speaker and len(t.text.split()) <= 2 and t.end - t.start < 1.0:
+            prev.text += t.text + nxt.text
+            prev.end = nxt.end
+            del turns[i : i + 2]
+        else:
+            i += 1
     for t in turns:
         t.text = t.text.strip()
     return [t for t in turns if t.text]
