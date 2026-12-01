@@ -47,7 +47,7 @@ def diarize(
         ),
         clustering=sherpa_onnx.FastClusteringConfig(
             num_clusters=num_speakers or -1,
-            threshold=0.7,
+            threshold=0.5,  # wyżej = mniej osób (0.7 skleja wszystkich w jedną osobę)
         ),
         min_duration_on=0.3,
         min_duration_off=0.5,
