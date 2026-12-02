@@ -13,7 +13,9 @@ from tkinter import filedialog, messagebox
 import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
-from .engine import LANGUAGES, MODELS, Cancelled, Transcriber, Transcript, fmt_time
+from .engine import (
+    LANGUAGES, MODELS, SPEAKER_MODES, Cancelled, Transcriber, Transcript, fmt_time,
+)
 from .pdf_export import export_pdf, export_txt, render_text
 
 AUDIO_EXT = {
@@ -34,8 +36,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         ctk.set_appearance_mode("system")
         ctk.set_default_color_theme("blue")
         self.title("Transkrypter – głosówka → PDF")
-        self.geometry("880x700")
-        self.minsize(700, 560)
+        self.geometry("880x760")
+        self.minsize(700, 600)
         base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
         icon = base / "assets" / "icon.ico"
         if icon.exists():
@@ -48,6 +50,8 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.file: Path | None = None
         self.result: Transcript | None = None
         self.started_at = 0.0
+        self.t_frac = 0.0
+        self.d_frac: float | None = None
 
         self._build()
         self._register_drop(self)
@@ -78,15 +82,19 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         # opcje
         opts = ctk.CTkFrame(self)
         opts.grid(row=1, column=0, sticky="ew", **pad)
-        ctk.CTkLabel(opts, text="Język:").grid(row=0, column=0, padx=(10, 4), pady=10, sticky="e")
+        ctk.CTkLabel(opts, text="Język:").grid(row=0, column=0, padx=(10, 4), pady=(10, 4), sticky="e")
         self.lang = ctk.CTkOptionMenu(opts, values=list(LANGUAGES), width=190)
-        self.lang.grid(row=0, column=1, padx=4, pady=10, sticky="w")
-        ctk.CTkLabel(opts, text="Model:").grid(row=0, column=2, padx=(16, 4), pady=10, sticky="e")
+        self.lang.grid(row=0, column=1, padx=4, pady=(10, 4), sticky="w")
+        ctk.CTkLabel(opts, text="Model:").grid(row=0, column=2, padx=(16, 4), pady=(10, 4), sticky="e")
         self.model = ctk.CTkOptionMenu(opts, values=list(MODELS), width=220)
-        self.model.grid(row=0, column=3, padx=4, pady=10, sticky="w")
+        self.model.grid(row=0, column=3, padx=4, pady=(10, 4), sticky="w")
+
+        ctk.CTkLabel(opts, text="Mówcy:").grid(row=1, column=0, padx=(10, 4), pady=(4, 10), sticky="e")
+        self.speakers = ctk.CTkOptionMenu(opts, values=list(SPEAKER_MODES), width=190)
+        self.speakers.grid(row=1, column=1, padx=4, pady=(4, 10), sticky="w")
         self.ts = ctk.CTkCheckBox(opts, text="Znaczniki czasu", command=self._refresh_preview)
         self.ts.select()
-        self.ts.grid(row=0, column=4, padx=10, pady=10, sticky="w")
+        self.ts.grid(row=1, column=4, padx=10, pady=(4, 10), sticky="w")
 
         # uruchamianie
         run = ctk.CTkFrame(self)
@@ -176,11 +184,13 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.cancel.clear()
         self._set_preview("")
         self.progress.set(0)
-        self.started_at = 0.0
+        self.t_frac, self.started_at = 0.0, 0.0
+        speakers = SPEAKER_MODES[self.speakers.get()]
+        self.d_frac = 0.0 if speakers is not None else None
         for b in (self.pdf_btn, self.txt_btn, self.start_btn):
             b.configure(state="disabled")
         self.cancel_btn.configure(state="normal")
-        args = (self.file, MODELS[self.model.get()], LANGUAGES[self.lang.get()])
+        args = (self.file, MODELS[self.model.get()], LANGUAGES[self.lang.get()], speakers)
         self.worker = threading.Thread(target=self._work, args=args, daemon=True)
         self.worker.start()
 
@@ -188,13 +198,15 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.cancel.set()
         self.status.configure(text="Anulowanie…")
 
-    def _work(self, path: Path, model: str, lang: str | None) -> None:
+    def _work(self, path: Path, model: str, lang: str | None, speakers: int | None) -> None:
         try:
             tr = self.transcriber.transcribe(
                 path, model, lang,
                 on_status=lambda s: self.events.put(("status", s)),
                 on_progress=lambda f, seg: self.events.put(("progress", f, seg)),
                 cancel=self.cancel,
+                speakers=speakers,
+                on_diar_progress=lambda f: self.events.put(("diar", f)),
             )
             self.events.put(("done", tr))
         except Cancelled:
@@ -203,6 +215,11 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
             traceback.print_exc()
             self.events.put(("error", str(e)))
 
+    def _overall(self) -> float:
+        if self.d_frac is None:
+            return self.t_frac
+        return 0.75 * self.t_frac + 0.25 * self.d_frac
+
     def _poll(self) -> None:
         try:
             while True:
@@ -210,16 +227,22 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 kind = ev[0]
                 if kind == "status":
                     self.status.configure(text=ev[1])
-                elif kind == "progress":
+                elif kind in ("progress", "diar"):
                     if not self.started_at:
                         self.started_at = time.time()
-                    frac, seg = ev[1], ev[2]
-                    if seg.text:
-                        self._append(f"[{fmt_time(seg.start)}] {seg.text}\n")
+                    if kind == "progress":
+                        self.t_frac, seg = ev[1], ev[2]
+                        if seg.text:
+                            self._append(f"[{fmt_time(seg.start)}] {seg.text}\n")
+                    else:
+                        self.d_frac = ev[1]
+                    frac = self._overall()
                     self.progress.set(frac)
                     elapsed = time.time() - self.started_at
                     eta = elapsed / frac - elapsed if frac > 0.02 else 0
-                    parts = [f"{frac * 100:.0f}%"]
+                    parts = [f"Tekst {self.t_frac*100:.0f}%"]
+                    if self.d_frac is not None:
+                        parts.append(f"mówcy {self.d_frac*100:.0f}%")
                     if eta:
                         parts.append(f"pozostało ok. {fmt_time(eta)}")
                     self.status.configure(text="Pracuję…  " + "  •  ".join(parts))
@@ -240,8 +263,9 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.result = tr
         self.progress.set(1)
         took = time.time() - self.started_at if self.started_at else 0
+        extra = f" Rozpoznano osób: {len(tr.speaker_names)}." if tr.has_speakers else ""
         self.status.configure(
-            text=f"✅ Gotowe! {fmt_time(tr.duration)} nagrania w {fmt_time(took)}. Kliknij „Zapisz PDF”."
+            text=f"✅ Gotowe! {fmt_time(tr.duration)} nagrania w {fmt_time(took)}.{extra} Kliknij „Zapisz PDF”."
         )
         self._finish()
         self.pdf_btn.configure(state="normal")
