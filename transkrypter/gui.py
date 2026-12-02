@@ -16,7 +16,7 @@ from tkinterdnd2 import DND_FILES, TkinterDnD
 from .engine import (
     LANGUAGES, MODELS, SPEAKER_MODES, Cancelled, Transcriber, Transcript, fmt_time,
 )
-from .pdf_export import export_pdf, export_txt, render_text
+from .pdf_export import SPEAKER_COLORS, export_pdf, export_txt, render_text
 
 AUDIO_EXT = {
     ".mp3", ".m4a", ".ogg", ".opus", ".oga", ".wav", ".aac", ".flac", ".wma", ".amr",
@@ -27,6 +27,10 @@ AUDIO_TYPES = [
     ("Wszystkie pliki", "*.*"),
 ]
 GREY = {"fg_color": "gray40", "hover_color": "gray30"}
+
+
+def _hex(rgb: tuple[int, int, int]) -> str:
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
 
 
 class App(ctk.CTk, TkinterDnD.DnDWrapper):
@@ -52,6 +56,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.started_at = 0.0
         self.t_frac = 0.0
         self.d_frac: float | None = None
+        self.name_entries: dict[int, ctk.CTkEntry] = {}
 
         self._build()
         self._register_drop(self)
@@ -114,6 +119,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.preview = ctk.CTkTextbox(self, wrap="word", font=ctk.CTkFont(size=13))
         self.preview.grid(row=3, column=0, sticky="nsew", padx=16, pady=12)
         self.preview.configure(state="disabled")
+
+        # panel osób (widoczny po transkrypcji z mówcami)
+        self.people = ctk.CTkFrame(self)
+        self.people.grid_columnconfigure((0, 1, 2), weight=1)
 
         bottom = ctk.CTkFrame(self, fg_color="transparent")
         bottom.grid(row=5, column=0, sticky="ew", padx=16, pady=(0, 14))
@@ -183,6 +192,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.result = None
         self.cancel.clear()
         self._set_preview("")
+        self._show_people(False)
         self.progress.set(0)
         self.t_frac, self.started_at = 0.0, 0.0
         speakers = SPEAKER_MODES[self.speakers.get()]
@@ -270,16 +280,67 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self._finish()
         self.pdf_btn.configure(state="normal")
         self.txt_btn.configure(state="normal")
+        if tr.has_speakers:
+            self._build_people()
         self._refresh_preview()
 
     def _finish(self) -> None:
         self.start_btn.configure(state="normal")
         self.cancel_btn.configure(state="disabled")
 
+    # ---------- osoby ----------
+    def _show_people(self, show: bool) -> None:
+        if show:
+            self.people.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 12))
+        else:
+            self.people.grid_forget()
+
+    def _build_people(self) -> None:
+        tr = self.result
+        for w in self.people.winfo_children():
+            w.destroy()
+        self.name_entries.clear()
+        ctk.CTkLabel(
+            self.people,
+            text="Osoby – możesz zmienić nazwy (Enter). Ta sama nazwa dla dwóch pozycji = połączenie w jedną osobę.",
+            anchor="w", text_color="gray55",
+        ).grid(row=0, column=0, columnspan=3, sticky="ew", padx=10, pady=(8, 2))
+        stats = tr.speaker_stats()
+        total = sum(stats.values()) or 1
+        for i, (spk, name) in enumerate(tr.speaker_names.items()):
+            cell = ctk.CTkFrame(self.people, fg_color="transparent")
+            cell.grid(row=1 + i // 3, column=i % 3, sticky="ew", padx=8, pady=4)
+            cell.grid_columnconfigure(1, weight=1)
+            ctk.CTkLabel(cell, text="●", text_color=_hex(SPEAKER_COLORS[i % len(SPEAKER_COLORS)]),
+                         font=ctk.CTkFont(size=18)).grid(row=0, column=0, padx=(2, 4))
+            e = ctk.CTkEntry(cell)
+            e.insert(0, name)
+            e.grid(row=0, column=1, sticky="ew")
+            e.bind("<Return>", lambda _e: self._apply_names())
+            e.bind("<FocusOut>", lambda _e: self._apply_names())
+            ctk.CTkLabel(cell, text=f"{stats.get(spk, 0) / total * 100:.0f}%", text_color="gray55",
+                         width=40).grid(row=0, column=2, padx=(4, 0))
+            self.name_entries[spk] = e
+        self._register_drop(self.people)
+        self._show_people(True)
+
+    def _apply_names(self) -> None:
+        if not self.result:
+            return
+        changed = False
+        for spk, e in self.name_entries.items():
+            new = e.get().strip() or self.result.speaker_names[spk]
+            if self.result.speaker_names.get(spk) != new:
+                self.result.speaker_names[spk] = new
+                changed = True
+        if changed:
+            self._refresh_preview()
+
     # ---------- zapis ----------
     def save_pdf(self) -> None:
         if not self.result:
             return
+        self._apply_names()
         out = filedialog.asksaveasfilename(
             title="Zapisz PDF", defaultextension=".pdf", filetypes=[("PDF", "*.pdf")],
             initialdir=str(self.result.source.parent), initialfile=self.result.source.stem + ".pdf",
@@ -304,6 +365,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
     def save_txt(self) -> None:
         if not self.result:
             return
+        self._apply_names()
         out = filedialog.asksaveasfilename(
             title="Zapisz TXT", defaultextension=".txt", filetypes=[("Tekst", "*.txt")],
             initialdir=str(self.result.source.parent), initialfile=self.result.source.stem + ".txt",
