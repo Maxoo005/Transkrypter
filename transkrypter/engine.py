@@ -117,6 +117,27 @@ class Transcript:
     def name(self, speaker: int | None) -> str:
         return self.speaker_names.get(speaker, "?") if speaker is not None else ""
 
+    def people(self) -> list[tuple[str, float]]:
+        """Uczestnicy wg nazwy (ta sama nazwa = ta sama osoba) z łącznym czasem mówienia."""
+        out: dict[str, float] = {}
+        stats = self.speaker_stats()
+        for spk, nm in self.speaker_names.items():
+            out[nm] = out.get(nm, 0.0) + stats.get(spk, 0.0)
+        return list(out.items())
+
+    def named_turns(self) -> list[tuple[str, Segment]]:
+        """Wypowiedzi z nazwą osoby; sąsiednie wypowiedzi tej samej nazwy są scalane
+        (pozwala połączyć osobę, którą program omyłkowo rozdzielił na dwie)."""
+        out: list[tuple[str, Segment]] = []
+        for t in self.turns:
+            nm = self.name(t.speaker)
+            if out and out[-1][0] == nm:
+                prev = out[-1][1]
+                out[-1] = (nm, Segment(prev.start, t.end, f"{prev.text} {t.text}", prev.speaker))
+            else:
+                out.append((nm, t))
+        return out
+
 
 class Cancelled(Exception):
     pass
