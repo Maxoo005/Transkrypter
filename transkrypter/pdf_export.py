@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 from pathlib import Path
 
 from fpdf import FPDF
@@ -14,6 +15,16 @@ FONT_CANDIDATES = [
     ("segoeui.ttf", "segoeuib.ttf"),
     ("calibri.ttf", "calibrib.ttf"),
 ]
+
+# kolory mówców (czytelne na białym tle)
+SPEAKER_COLORS = [
+    (37, 99, 235), (220, 38, 38), (22, 163, 74), (147, 51, 234),
+    (234, 88, 12), (8, 145, 178), (190, 24, 93), (101, 85, 60),
+]
+
+
+def speaker_color(i: int) -> tuple[int, int, int]:
+    return SPEAKER_COLORS[i % len(SPEAKER_COLORS)]
 
 
 def _find_fonts() -> tuple[Path, Path]:
@@ -38,6 +49,22 @@ def group_paragraphs(segments: list[Segment], pause: float = 2.0, max_chars: int
         length += len(seg.text)
     if cur:
         paras.append(cur)
+    return paras
+
+
+def split_long(text: str, max_chars: int = 900) -> list[str]:
+    """Dzieli długą wypowiedź na akapity na granicach zdań."""
+    if len(text) <= max_chars:
+        return [text]
+    sentences = re.split(r"(?<=[.!?…])\s+", text)
+    paras, cur = [], ""
+    for s in sentences:
+        if cur and len(cur) + len(s) > max_chars:
+            paras.append(cur.strip())
+            cur = ""
+        cur += s + " "
+    if cur.strip():
+        paras.append(cur.strip())
     return paras
 
 
@@ -77,22 +104,55 @@ def export_pdf(tr: Transcript, out: Path, title: str, timestamps: bool = True) -
     )
     pdf.multi_cell(0, 5, meta)
 
+    if tr.has_speakers:
+        pdf.ln(2)
+        people = tr.people()
+        total = sum(sec for _, sec in people) or 1
+        pdf.set_font("Body", "B", 9.5)
+        pdf.set_text_color(60, 60, 60)
+        pdf.cell(0, 5, "Uczestnicy:", new_x="LMARGIN", new_y="NEXT")
+        for idx, (name, sec) in enumerate(people):
+            pdf.set_font("Body", "B", 9.5)
+            pdf.set_text_color(*speaker_color(idx))
+            pdf.cell(pdf.get_string_width(f"■ {name}") + 2, 5, f"■ {name}")
+            pdf.set_font("Body", size=9.5)
+            pdf.set_text_color(100, 100, 100)
+            pdf.cell(0, 5, f" – mówi ok. {fmt_time(sec)} ({sec / total * 100:.0f}%)", new_x="LMARGIN", new_y="NEXT")
+
     pdf.ln(3)
     pdf.set_draw_color(200, 200, 200)
     pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
     pdf.ln(5)
 
-    pdf.set_text_color(20, 20, 20)
-    for para in group_paragraphs(tr.segments):
-        text = " ".join(s.text for s in para).strip()
-        if timestamps:
-            pdf.set_font("Body", "B", 9)
-            pdf.set_text_color(70, 110, 170)
-            pdf.cell(0, 5, f"[{fmt_time(para[0].start)}]", new_x="LMARGIN", new_y="NEXT")
+    if tr.has_speakers:
+        color_idx = {name: i for i, (name, _) in enumerate(tr.people())}
+        for label, turn in tr.named_turns():
+            if timestamps:
+                pdf.set_font("Body", size=9)
+                pdf.set_text_color(130, 130, 130)
+                ts = f"[{fmt_time(turn.start)}]  "
+                pdf.cell(pdf.get_string_width(ts), 5, ts)
+            pdf.set_font("Body", "B", 10.5)
+            pdf.set_text_color(*speaker_color(color_idx.get(label, 0)))
+            pdf.cell(0, 5, label, new_x="LMARGIN", new_y="NEXT")
             pdf.set_text_color(20, 20, 20)
-        pdf.set_font("Body", size=11)
-        pdf.multi_cell(0, 6, text, align="J")
-        pdf.ln(3)
+            pdf.set_font("Body", size=11)
+            for para in split_long(turn.text):
+                pdf.multi_cell(0, 6, para, align="J")
+                pdf.ln(1)
+            pdf.ln(2.5)
+    else:
+        pdf.set_text_color(20, 20, 20)
+        for para in group_paragraphs(tr.turns):
+            text = " ".join(s.text for s in para).strip()
+            if timestamps:
+                pdf.set_font("Body", "B", 9)
+                pdf.set_text_color(70, 110, 170)
+                pdf.cell(0, 5, f"[{fmt_time(para[0].start)}]", new_x="LMARGIN", new_y="NEXT")
+                pdf.set_text_color(20, 20, 20)
+            pdf.set_font("Body", size=11)
+            pdf.multi_cell(0, 6, text, align="J")
+            pdf.ln(3)
 
     out.parent.mkdir(parents=True, exist_ok=True)
     pdf.output(str(out))
@@ -101,9 +161,14 @@ def export_pdf(tr: Transcript, out: Path, title: str, timestamps: bool = True) -
 
 def render_text(tr: Transcript, timestamps: bool = True) -> str:
     blocks = []
-    for para in group_paragraphs(tr.segments):
-        text = " ".join(s.text for s in para).strip()
-        blocks.append(f"[{fmt_time(para[0].start)}] {text}" if timestamps else text)
+    if tr.has_speakers:
+        for name, t in tr.named_turns():
+            head = (f"[{fmt_time(t.start)}] " if timestamps else "") + f"{name}:"
+            blocks.append(f"{head}\n{t.text}")
+    else:
+        for para in group_paragraphs(tr.turns):
+            text = " ".join(s.text for s in para).strip()
+            blocks.append(f"[{fmt_time(para[0].start)}] {text}" if timestamps else text)
     return "\n\n".join(blocks) + "\n"
 
 
