@@ -148,13 +148,21 @@ def letter(i: int) -> str:
     return letters[i] if i < len(letters) else f"{letters[i // 26 - 1]}{letters[i % 26]}"
 
 
-def default_names(tr: Transcript) -> dict[int, str]:
-    """Osoba A/B/C wg kolejności pojawienia się w nagraniu."""
+def default_names(tr: Transcript, lecture: bool) -> dict[int, str]:
+    """Osoba A/B/C wg kolejności pojawienia się; w trybie wykładu osoba mówiąca
+    najdłużej to 'Prowadzący', pozostali to 'Student A/B/...'."""
     order: list[int] = []
     for t in tr.turns:
         if t.speaker is not None and t.speaker not in order:
             order.append(t.speaker)
-    return {spk: f"Osoba {letter(i)}" for i, spk in enumerate(order)}
+    if not lecture or len(order) < 2:
+        return {spk: f"Osoba {letter(i)}" for i, spk in enumerate(order)}
+    stats = tr.speaker_stats()
+    host = max(stats, key=stats.get)
+    names = {host: "Prowadzący"}
+    for i, spk in enumerate(s for s in order if s != host):
+        names[spk] = f"Student {letter(i)}"
+    return names
 
 
 def _sentences(words: list[Word], max_gap: float = 1.5) -> list[list[Word]]:
@@ -248,6 +256,7 @@ class Transcriber:
         on_progress: Callable[[float, Segment], None],
         cancel: threading.Event,
         speakers: int | None = None,
+        lecture: bool = False,
         on_diar_progress: Callable[[float], None] = lambda f: None,
     ) -> Transcript:
         diar_result: dict = {}
@@ -305,7 +314,7 @@ class Transcriber:
         if "error" in diar_result:
             raise RuntimeError(f"Rozpoznawanie mówców nie powiodło się: {diar_result['error']}")
         tr.turns = build_turns(words, SpeakerLookup(diar_result["spans"]))
-        tr.speaker_names = default_names(tr)
+        tr.speaker_names = default_names(tr, lecture)
         return tr
 
 

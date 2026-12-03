@@ -14,7 +14,7 @@ import customtkinter as ctk
 from tkinterdnd2 import DND_FILES, TkinterDnD
 
 from .engine import (
-    LANGUAGES, MODELS, SPEAKER_MODES, Cancelled, Transcriber, Transcript, fmt_time,
+    LANGUAGES, MODELS, SPEAKER_MODES, Cancelled, Transcriber, Transcript, default_names, fmt_time,
 )
 from .pdf_export import SPEAKER_COLORS, export_pdf, export_txt, render_text
 
@@ -97,6 +97,10 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         ctk.CTkLabel(opts, text="Mówcy:").grid(row=1, column=0, padx=(10, 4), pady=(4, 10), sticky="e")
         self.speakers = ctk.CTkOptionMenu(opts, values=list(SPEAKER_MODES), width=190)
         self.speakers.grid(row=1, column=1, padx=4, pady=(4, 10), sticky="w")
+        self.lecture = ctk.CTkCheckBox(
+            opts, text="Wykład (prowadzący + studenci)", command=self._lecture_toggled
+        )
+        self.lecture.grid(row=1, column=2, columnspan=2, padx=(16, 4), pady=(4, 10), sticky="w")
         self.ts = ctk.CTkCheckBox(opts, text="Znaczniki czasu", command=self._refresh_preview)
         self.ts.select()
         self.ts.grid(row=1, column=4, padx=10, pady=(4, 10), sticky="w")
@@ -200,7 +204,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         for b in (self.pdf_btn, self.txt_btn, self.start_btn):
             b.configure(state="disabled")
         self.cancel_btn.configure(state="normal")
-        args = (self.file, MODELS[self.model.get()], LANGUAGES[self.lang.get()], speakers)
+        args = (self.file, MODELS[self.model.get()], LANGUAGES[self.lang.get()], speakers, bool(self.lecture.get()))
         self.worker = threading.Thread(target=self._work, args=args, daemon=True)
         self.worker.start()
 
@@ -208,7 +212,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
         self.cancel.set()
         self.status.configure(text="Anulowanie…")
 
-    def _work(self, path: Path, model: str, lang: str | None, speakers: int | None) -> None:
+    def _work(self, path: Path, model: str, lang: str | None, speakers: int | None, lecture: bool) -> None:
         try:
             tr = self.transcriber.transcribe(
                 path, model, lang,
@@ -216,6 +220,7 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 on_progress=lambda f, seg: self.events.put(("progress", f, seg)),
                 cancel=self.cancel,
                 speakers=speakers,
+                lecture=lecture,
                 on_diar_progress=lambda f: self.events.put(("diar", f)),
             )
             self.events.put(("done", tr))
@@ -334,6 +339,12 @@ class App(ctk.CTk, TkinterDnD.DnDWrapper):
                 self.result.speaker_names[spk] = new
                 changed = True
         if changed:
+            self._refresh_preview()
+
+    def _lecture_toggled(self) -> None:
+        if self.result and self.result.has_speakers:
+            self.result.speaker_names = default_names(self.result, bool(self.lecture.get()))
+            self._build_people()
             self._refresh_preview()
 
     # ---------- zapis ----------
