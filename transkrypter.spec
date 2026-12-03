@@ -6,7 +6,11 @@ from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
 
 import nvidia
 
-binaries = collect_dynamic_libs("ctranslate2") + collect_dynamic_libs("onnxruntime")
+binaries = (
+    collect_dynamic_libs("ctranslate2")
+    + collect_dynamic_libs("onnxruntime")
+    + collect_dynamic_libs("sherpa_onnx")
+)
 for root in map(Path, nvidia.__path__):
     for sub in ("cublas", "cudnn"):
         bin_dir = root / sub / "bin"
@@ -16,6 +20,8 @@ for root in map(Path, nvidia.__path__):
 datas = collect_data_files("faster_whisper") + collect_data_files("customtkinter")
 datas += collect_data_files("tkinterdnd2")
 datas.append(("assets/icon.ico", "assets"))
+datas.append(("assets/diarization/segmentation.onnx", "assets/diarization"))
+datas.append(("assets/diarization/embedding.onnx", "assets/diarization"))
 
 a = Analysis(
     ["main.py"],
