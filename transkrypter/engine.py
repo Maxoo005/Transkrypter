@@ -143,6 +143,25 @@ class Cancelled(Exception):
     pass
 
 
+# przybliżone zapotrzebowanie na VRAM (float16, z zapasem na obliczenia)
+MODEL_VRAM_MB = {"large-v3-turbo": 3000, "large-v3": 5000, "small": 1200}
+
+
+def free_vram_mb() -> int | None:
+    """Wolna pamięć karty NVIDIA w MB (None, jeśli nie da się sprawdzić)."""
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        return int(out.stdout.strip().splitlines()[0])
+    except Exception:
+        return None
+
+
 def letter(i: int) -> str:
     letters = string.ascii_uppercase
     return letters[i] if i < len(letters) else f"{letters[i // 26 - 1]}{letters[i % 26]}"
@@ -224,8 +243,19 @@ class Transcriber:
         self.device = "?"
 
     def load(self, model_name: str, status: Callable[[str], None]) -> WhisperModel:
+        free = free_vram_mb()
+        need = MODEL_VRAM_MB.get(model_name, 4000)
+        if free is None or free >= need:
+            attempts = [("cuda", "float16"), ("cpu", "int8")]
+        elif free >= need * 0.6:
+            # mało wolnej pamięci (np. włączona gra) - wersja int8 zajmuje ok. połowę
+            attempts = [("cuda", "int8_float16"), ("cpu", "int8")]
+        else:
+            status(f"Karta graficzna ma tylko {free} MB wolnej pamięci – liczę na procesorze (wolniej). "
+                   "Zamknij gry/programy graficzne, żeby było szybciej.")
+            attempts = [("cpu", "int8")]
         last_err: Exception | None = None
-        for device, compute in (("cuda", "float16"), ("cpu", "int8")):
+        for device, compute in attempts:
             key = (model_name, f"{device}/{compute}")
             if self._model is not None and self._model_key == key:
                 return self._model
