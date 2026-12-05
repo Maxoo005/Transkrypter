@@ -1,0 +1,17 @@
+[project]
+name = "transkrypter"
+version = "1.0.0"
+description = "Offline transcription of voice messages and long recordings to PDF, with speaker recognition"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
