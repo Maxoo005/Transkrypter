@@ -39,7 +39,7 @@ _register_cuda_dlls()
 from faster_whisper import WhisperModel  # noqa: E402
 from faster_whisper.audio import decode_audio  # noqa: E402
 
-from .diarize import SpeakerLookup, diarize  # noqa: E402
+from .diarize import DiarizationCancelled, SpeakerLookup, diarize_isolated  # noqa: E402
 
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Transkrypter"
 MODELS_DIR = APP_DIR / "models"
@@ -297,7 +297,10 @@ class Transcriber:
 
             def run_diar() -> None:
                 try:
-                    diar_result["spans"] = diarize(audio, speakers or None, on_diar_progress, cancel)
+                    # osobny proces: sherpa-onnx trzyma GIL i zamrażał okno na długich nagraniach
+                    diar_result["spans"] = diarize_isolated(audio, speakers or None, on_diar_progress, cancel)
+                except DiarizationCancelled:
+                    pass
                 except Exception as e:  # noqa: BLE001
                     diar_result["error"] = e
 

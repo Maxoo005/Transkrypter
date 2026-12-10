@@ -27,3 +27,24 @@ def test_unsorted_and_overlapping_spans():
     lookup = SpeakerLookup([SpeakerSpan(5, 9, 1), SpeakerSpan(0, 6, 0)])
     assert lookup.at(1.0) == 0
     assert lookup.at(8.0) == 1
+
+
+def test_isolated_diarization_runs_in_child_process_and_can_be_cancelled():
+    import threading
+
+    import numpy as np
+    import pytest
+
+    pytest.importorskip("sherpa_onnx")
+    from transkrypter.diarize import DiarizationCancelled, _assets_dir, diarize_isolated
+
+    if not (_assets_dir() / "segmentation.onnx").exists():
+        pytest.skip("brak modeli rozpoznawania mówców")
+    silence = np.zeros(16000 * 3, dtype=np.float32)
+    assert diarize_isolated(silence, None, lambda f: None, threading.Event()) == []  # cisza = nikt nie mówi
+
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(DiarizationCancelled):
+        diarize_isolated(silence, None, lambda f: None, cancel)
+

@@ -64,6 +64,76 @@ def diarize(
     return [SpeakerSpan(r.start, r.end, r.speaker) for r in result]
 
 
+def _child(audio_file: str, num_speakers: int | None, out, stop) -> None:
+    """Proces potomny: sherpa-onnx nie zwalnia blokady GIL, więc liczymy poza procesem okna."""
+    try:
+        samples = np.load(audio_file)
+        last = [-1.0]
+
+        def progress(f: float) -> None:
+            if f - last[0] >= 0.01 or f >= 1.0:
+                last[0] = f
+                out.put(("progress", f))
+
+        spans = diarize(samples, num_speakers, progress, stop)
+        out.put(("done", [(s.start, s.end, s.speaker) for s in spans]))
+    except BaseException as e:  # noqa: BLE001 – każdy błąd ma wrócić do aplikacji, a nie zniknąć z procesem
+        out.put(("error", f"{type(e).__name__}: {e}"))
+
+
+class DiarizationCancelled(Exception):
+    pass
+
+
+def diarize_isolated(
+    samples: np.ndarray,
+    num_speakers: int | None,
+    on_progress: Callable[[float], None],
+    cancel: threading.Event,
+) -> list[SpeakerSpan]:
+    """To samo co diarize(), ale w osobnym procesie – okno aplikacji nie zamarza na długich nagraniach."""
+    import multiprocessing as mp
+    import queue
+    import tempfile
+
+    ctx = mp.get_context("spawn")
+    out, stop = ctx.Queue(), ctx.Event()
+    with tempfile.TemporaryDirectory(prefix="transkrypt-") as tmp:
+        audio_file = os.path.join(tmp, "audio.npy")
+        np.save(audio_file, samples.astype(np.float32, copy=False))
+        proc = ctx.Process(target=_child, args=(audio_file, num_speakers, out, stop), daemon=True)
+        proc.start()
+        try:
+            while True:
+                if cancel.is_set():
+                    stop.set()
+                try:
+                    kind, value = out.get(timeout=0.2)
+                except queue.Empty:
+                    if not proc.is_alive():
+                        if cancel.is_set():
+                            raise DiarizationCancelled() from None
+                        raise RuntimeError(f"proces rozpoznawania osób zakończył się nieoczekiwanie "
+                                           f"(kod {proc.exitcode})") from None
+                    continue
+                if kind == "progress":
+                    on_progress(value)
+                elif kind == "done":
+                    if cancel.is_set():
+                        raise DiarizationCancelled()
+                    return [SpeakerSpan(a, b, c) for a, b, c in value]
+                else:
+                    if cancel.is_set():
+                        raise DiarizationCancelled()
+                    raise RuntimeError(value)
+        finally:
+            stop.set()
+            proc.join(timeout=5)
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=5)
+
+
 class SpeakerLookup:
     """Szybkie przypisanie chwili w nagraniu do mówcy (najbliższy fragment)."""
 
