@@ -29,6 +29,21 @@ def test_unsorted_and_overlapping_spans():
     assert lookup.at(8.0) == 1
 
 
+def test_absorb_small_speakers_reassigns_crumbs_to_nearest_real_speaker():
+    from transkrypter.diarize import absorb_small_speakers
+
+    spans = [SpeakerSpan(0, 30, 0), SpeakerSpan(30, 32, 5), SpeakerSpan(40, 60, 1), SpeakerSpan(61, 62, 7)]
+    out = absorb_small_speakers(spans, min_total=10)
+    assert [s.speaker for s in out] == [0, 0, 1, 1]
+
+
+def test_absorb_small_speakers_keeps_everything_when_all_are_short():
+    from transkrypter.diarize import absorb_small_speakers
+
+    spans = [SpeakerSpan(0, 3, 0), SpeakerSpan(3, 5, 1)]
+    assert absorb_small_speakers(spans, min_total=10) == spans
+
+
 def test_isolated_diarization_runs_in_child_process_and_can_be_cancelled():
     import threading
 

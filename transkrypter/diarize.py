@@ -47,7 +47,9 @@ def diarize(
         ),
         clustering=sherpa_onnx.FastClusteringConfig(
             num_clusters=num_speakers or -1,
-            threshold=0.5,  # wyżej = mniej osób (0.7 skleja wszystkich w jedną osobę)
+            # wyżej = mniej osób. 0.5 dzieliło na prawdziwych nagraniach jednego mówcę na 10+ osób;
+            # 0.8 trzyma główne osoby w całości (sprawdzone na wykładzie i rozmowie dwóch osób)
+            threshold=CLUSTER_THRESHOLD,
         ),
         min_duration_on=0.3,
         min_duration_off=0.5,
@@ -61,7 +63,9 @@ def diarize(
         return 1 if cancel.is_set() else 0
 
     result = sd.process(samples, callback=cb).sort_by_start_time()
-    return [SpeakerSpan(r.start, r.end, r.speaker) for r in result]
+    spans = [SpeakerSpan(r.start, r.end, r.speaker) for r in result]
+    # przy automatycznej liczbie osób usuwamy "okruchy"; podanej liczby osób nie ruszamy
+    return absorb_small_speakers(spans) if not num_speakers else spans
 
 
 def _child(audio_file: str, num_speakers: int | None, out, stop) -> None:
@@ -132,6 +136,33 @@ def diarize_isolated(
             if proc.is_alive():
                 proc.terminate()
                 proc.join(timeout=5)
+
+
+CLUSTER_THRESHOLD = 0.8
+MIN_SPEAKER_SECONDS = 10.0
+
+
+def absorb_small_speakers(spans: list[SpeakerSpan], min_total: float = MIN_SPEAKER_SECONDS) -> list[SpeakerSpan]:
+    """Osoby mówiące łącznie krócej niż min_total sekund to zwykle okruchy z błędów grupowania.
+    Ich fragmenty dostają mówcę najbliższego w czasie fragmentu "prawdziwej" osoby."""
+    totals: dict[int, float] = {}
+    for s in spans:
+        totals[s.speaker] = totals.get(s.speaker, 0.0) + (s.end - s.start)
+    small = {spk for spk, t in totals.items() if t < min_total}
+    big = [s for s in spans if s.speaker not in small]
+    if not small or not big:
+        return spans
+
+    def gap(a: SpeakerSpan, b: SpeakerSpan) -> float:
+        return max(0.0, a.start - b.end, b.start - a.end)
+
+    out = []
+    for s in spans:
+        if s.speaker in small:
+            nearest = min(big, key=lambda b: gap(s, b))
+            s = SpeakerSpan(s.start, s.end, nearest.speaker)
+        out.append(s)
+    return out
 
 
 class SpeakerLookup:
