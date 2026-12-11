@@ -139,6 +139,9 @@ def diarize_isolated(
 
 
 CLUSTER_THRESHOLD = 0.8
+MERGE_THRESHOLD = 0.75  # wstępnie – do strojenia na nagraniach
+REASSIGN_MARGIN = 0.10
+MIN_EMBED_SECONDS = 1.0
 MIN_SPEAKER_SECONDS = 10.0
 
 
@@ -163,6 +166,60 @@ def absorb_small_speakers(spans: list[SpeakerSpan], min_total: float = MIN_SPEAK
             s = SpeakerSpan(s.start, s.end, nearest.speaker)
         out.append(s)
     return out
+
+
+def merge_similar_speakers(
+    spans: list[SpeakerSpan],
+    embeddings: list[np.ndarray | None],
+    threshold: float = MERGE_THRESHOLD,
+    margin: float = REASSIGN_MARGIN,
+) -> list[SpeakerSpan]:
+    """Drugie przejście po głosach. Pierwsze grupowanie przy szumie rozbija jedną osobę na kilka
+    („A” po przerwie wraca jako „C”). Tu każda osoba dostaje uśredniony odcisk głosu (ze wszystkich jej
+    dłuższych fragmentów, ważony długością) i łączymy osoby, których odciski są podobniejsze niż próg.
+    Potem pojedynczy fragment, który wyraźnie (o `margin`) bardziej pasuje do innej osoby, trafia do niej.
+    embeddings[i] to znormalizowany odcisk fragmentu i albo None (fragment za krótki, by go ocenić)."""
+    sums: dict[int, np.ndarray] = {}
+    for sp, e in zip(spans, embeddings, strict=True):
+        if e is not None:
+            sums[sp.speaker] = sums.get(sp.speaker, 0.0) + e * (sp.end - sp.start)
+    group = {spk: spk for spk in {sp.speaker for sp in spans}}  # osoba -> grupa po łączeniu
+    clusters = {spk: v for spk, v in sums.items()}
+
+    def unit(v: np.ndarray) -> np.ndarray:
+        n = np.linalg.norm(v)
+        return v / n if n else v
+
+    while len(clusters) > 1:  # łączenie od najpodobniejszej pary, aż nic nie przekracza progu
+        ids = list(clusters)
+        units = np.array([unit(clusters[i]) for i in ids])
+        sim = units @ units.T
+        np.fill_diagonal(sim, -1.0)
+        a, b = np.unravel_index(int(np.argmax(sim)), sim.shape)
+        if sim[a, b] < threshold:
+            break
+        keep, gone = ids[a], ids[b]
+        clusters[keep] = clusters[keep] + clusters.pop(gone)
+        for spk, g in group.items():
+            if g == gone:
+                group[spk] = keep
+
+    cent = {g: unit(v) for g, v in clusters.items()}
+    out = []
+    for sp, e in zip(spans, embeddings, strict=True):
+        g = group[sp.speaker]
+        if e is not None and g in cent and len(cent) > 1:
+            scores = {k: float(e @ c) for k, c in cent.items()}
+            best = max(scores, key=scores.get)
+            if best != g and scores[best] - scores[g] >= margin and scores[best] >= threshold - 0.15:
+                g = best
+        out.append(SpeakerSpan(sp.start, sp.end, g))
+
+    totals: dict[int, float] = {}  # numeracja od najdłużej mówiącej osoby: 0, 1, 2…
+    for sp in out:
+        totals[sp.speaker] = totals.get(sp.speaker, 0.0) + (sp.end - sp.start)
+    order = {g: i for i, g in enumerate(sorted(totals, key=lambda g: -totals[g]))}
+    return [SpeakerSpan(sp.start, sp.end, order[sp.speaker]) for sp in out]
 
 
 class SpeakerLookup:

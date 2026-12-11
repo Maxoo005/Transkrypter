@@ -63,3 +63,44 @@ def test_isolated_diarization_runs_in_child_process_and_can_be_cancelled():
     with pytest.raises(DiarizationCancelled):
         diarize_isolated(silence, None, lambda f: None, cancel)
 
+
+def _voice(seed: int, noise: float, rng):
+    import numpy as np
+
+    base = np.random.default_rng(seed).normal(size=64)
+    v = base / np.linalg.norm(base) + rng.normal(scale=noise, size=64)
+    return v / np.linalg.norm(v)
+
+
+def test_merge_similar_speakers_rejoins_a_split_voice_and_keeps_different_ones():
+    import numpy as np
+
+    from transkrypter.diarize import SpeakerSpan, merge_similar_speakers
+
+    rng = np.random.default_rng(0)
+    # osoba A rozbita na etykiety 0 i 2 (po wypowiedzi B wraca jako „C”), B to inny głos
+    spans = [SpeakerSpan(0, 10, 0), SpeakerSpan(10, 15, 1), SpeakerSpan(15, 25, 2), SpeakerSpan(25, 30, 1)]
+    embs = [_voice(1, 0.05, rng), _voice(2, 0.05, rng), _voice(1, 0.05, rng), _voice(2, 0.05, rng)]
+    out = merge_similar_speakers(spans, embs, threshold=0.75)
+    assert [s.speaker for s in out] == [0, 1, 0, 1]  # dwie osoby, A (najdłużej mówi) = 0
+
+
+def test_merge_moves_single_misassigned_span_and_leaves_short_ones():
+    import numpy as np
+
+    from transkrypter.diarize import SpeakerSpan, merge_similar_speakers
+
+    rng = np.random.default_rng(1)
+    spans = [SpeakerSpan(0, 20, 0), SpeakerSpan(20, 30, 1), SpeakerSpan(30, 34, 1), SpeakerSpan(34, 34.5, 1)]
+    # fragment 30–34 dostał etykietę B, ale to głos A; ostatni jest za krótki do oceny (None)
+    embs = [_voice(1, 0.05, rng), _voice(2, 0.05, rng), _voice(1, 0.05, rng), None]
+    out = merge_similar_speakers(spans, embs, threshold=0.95, margin=0.1)
+    assert [s.speaker for s in out] == [0, 1, 0, 1]
+
+
+def test_merge_without_any_embeddings_changes_nothing_but_numbering():
+    from transkrypter.diarize import SpeakerSpan, merge_similar_speakers
+
+    spans = [SpeakerSpan(0, 1, 5), SpeakerSpan(1, 9, 7)]
+    out = merge_similar_speakers(spans, [None, None])
+    assert [s.speaker for s in out] == [1, 0]
