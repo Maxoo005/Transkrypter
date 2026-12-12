@@ -112,6 +112,20 @@ def test_role_names_gives_letters_to_duplicate_roles_and_keeps_unknown():
     assert role_names(roles, current) == {0: "Wykładowca", 1: "Student A", 2: "Student B", 3: "Osoba D"}
 
 
+def test_pdf_and_txt_export_include_notes(tmp_path):
+    from transkrypter.ai.notes import ExamHint, Notes, OutlineItem, Term
+    from transkrypter.pdf_export import export_pdf, render_text
+
+    tr = make_transcript([Segment(0, 5, "Dzień dobry, zaczynamy wykład o całkach.", 0)], {0: "Wykładowca"})
+    notes = Notes(title="Całki", summary="Wykład o całkach oznaczonych.", model="test",
+                  outline=[OutlineItem(0, "Wstęp")], terms=[Term("Całka", "Pole pod wykresem.", 0)],
+                  exam=[ExamHint("To będzie na egzaminie", 0)])
+    text = render_text(tr, notes=notes)
+    assert "Całki" in text and "Pole pod wykresem." in text and "TRANSKRYPCJA" in text
+    out = export_pdf(tr, tmp_path / "out.pdf", "Test", notes=notes)
+    assert out.stat().st_size > 1000
+
+
 def test_detect_roles_drops_names_of_people_only_talked_about():
     tr = make_transcript([Segment(0, 9, "Jan Matejko namalował ten obraz w 1874 roku.", 0)], {0: "Osoba A"})
     provider = FakeProvider([{"osoby": [{"glos": "Głos 1", "rola": "Ekspert", "imie": "Jan Matejko",
