@@ -5,10 +5,14 @@ import datetime as dt
 import os
 import re
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fpdf import FPDF
 
 from .engine import Segment, Transcript, fmt_time
+
+if TYPE_CHECKING:
+    from .ai.notes import Notes
 
 FONT_CANDIDATES = [
     ("arial.ttf", "arialbd.ttf"),
@@ -78,7 +82,64 @@ class _PDF(FPDF):
         self.cell(0, 6, f"{self.footer_text}   •   strona {self.page_no()}/{{nb}}", align="C")
 
 
-def export_pdf(tr: Transcript, out: Path, title: str, timestamps: bool = True) -> Path:
+ACCENT = (37, 99, 235)
+EXAM = (194, 65, 12)
+
+
+def _heading(pdf: FPDF, text: str, size: float = 13) -> None:
+    pdf.ln(2)
+    pdf.set_font("Body", "B", size)
+    pdf.set_text_color(*ACCENT)
+    pdf.cell(0, 7, text, new_x="LMARGIN", new_y="NEXT")
+    pdf.set_text_color(20, 20, 20)
+
+
+def _timed_line(pdf: FPDF, t: float, bold: str, rest: str = "", color=(20, 20, 20)) -> None:
+    """Wiersz listy: [czas] pogrubiony tekst – reszta (zawijany)."""
+    pdf.set_font("Body", size=9)
+    pdf.set_text_color(130, 130, 130)
+    ts = f"[{fmt_time(t)}]  "
+    pdf.cell(pdf.get_string_width(ts), 5.5, ts)
+    pdf.set_text_color(*color)
+    pdf.set_font("Body", "B", 10.5)
+    if rest:
+        pdf.write(5.5, bold)
+        pdf.set_font("Body", size=10.5)
+        pdf.set_text_color(40, 40, 40)
+        pdf.write(5.5, f" – {rest}")
+    else:
+        pdf.write(5.5, bold)
+    pdf.ln(6.5)
+
+
+def _notes_section(pdf: FPDF, n: Notes) -> None:
+    pdf.set_font("Body", "B", 15)
+    pdf.set_text_color(20, 20, 20)
+    pdf.multi_cell(0, 8, f"Notatki AI{': ' + n.title if n.title else ''}", new_x="LMARGIN", new_y="NEXT")
+    pdf.set_font("Body", size=8.5)
+    pdf.set_text_color(130, 130, 130)
+    pdf.multi_cell(0, 4.5, f"Wygenerowane lokalnie przez model {n.model}. Mogą zawierać błędy – "
+                           "znaczniki czasu pozwalają sprawdzić każdy punkt w transkrypcji.",
+                   new_x="LMARGIN", new_y="NEXT")
+    if n.summary:
+        _heading(pdf, "Streszczenie")
+        pdf.set_font("Body", size=11)
+        pdf.multi_cell(0, 6, n.summary, align="J", new_x="LMARGIN", new_y="NEXT")
+    if n.outline:
+        _heading(pdf, "Plan")
+        for o in n.outline:
+            _timed_line(pdf, o.time, o.title)
+    if n.terms:
+        _heading(pdf, "Pojęcia")
+        for t in n.terms:
+            _timed_line(pdf, t.time, t.term, t.explanation)
+    if n.exam:
+        _heading(pdf, "Może być na egzaminie", 13)
+        for e in n.exam:
+            _timed_line(pdf, e.time, f"„{e.quote}”", color=EXAM)
+
+
+def export_pdf(tr: Transcript, out: Path, title: str, timestamps: bool = True, notes: Notes | None = None) -> Path:
     regular, bold = _find_fonts()
     pdf = _PDF(format="A4")
     pdf.footer_text = tr.source.name
@@ -124,6 +185,14 @@ def export_pdf(tr: Transcript, out: Path, title: str, timestamps: bool = True) -
     pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
     pdf.ln(5)
 
+    if notes is not None:
+        _notes_section(pdf, notes)
+        pdf.add_page()
+        pdf.set_font("Body", "B", 15)
+        pdf.set_text_color(20, 20, 20)
+        pdf.cell(0, 8, "Transkrypcja", new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(3)
+
     if tr.has_speakers:
         color_idx = {name: i for i, (name, _) in enumerate(tr.people())}
         for label, turn in tr.named_turns():
@@ -159,8 +228,12 @@ def export_pdf(tr: Transcript, out: Path, title: str, timestamps: bool = True) -
     return out
 
 
-def render_text(tr: Transcript, timestamps: bool = True) -> str:
+def render_text(tr: Transcript, timestamps: bool = True, notes: Notes | None = None) -> str:
     blocks = []
+    if notes is not None:
+        from .ai.notes import render_notes_text
+
+        blocks.append(render_notes_text(notes).rstrip() + "\n\n" + "=" * 40 + "\nTRANSKRYPCJA\n" + "=" * 40)
     if tr.has_speakers:
         for name, t in tr.named_turns():
             head = (f"[{fmt_time(t.start)}] " if timestamps else "") + f"{name}:"
@@ -172,6 +245,6 @@ def render_text(tr: Transcript, timestamps: bool = True) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
-def export_txt(tr: Transcript, out: Path, timestamps: bool = True) -> Path:
-    out.write_text(render_text(tr, timestamps), encoding="utf-8")
+def export_txt(tr: Transcript, out: Path, timestamps: bool = True, notes: Notes | None = None) -> Path:
+    out.write_text(render_text(tr, timestamps, notes), encoding="utf-8")
     return out

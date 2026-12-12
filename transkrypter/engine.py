@@ -277,6 +277,13 @@ class Transcriber:
                 last_err = e
         raise RuntimeError(f"Nie udało się załadować modelu: {last_err}")
 
+    def unload(self) -> None:
+        """Zwalnia model Whisper z pamięci (np. przed uruchomieniem modelu AI na tej samej karcie)."""
+        import gc
+
+        self._model, self._model_key, self.device = None, None, "?"
+        gc.collect()
+
     def transcribe(
         self,
         path: Path,
