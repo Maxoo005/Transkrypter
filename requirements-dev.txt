@@ -1,6 +1,7 @@
 # narzędzia deweloperskie (lint + testy); wystarczają do CI bez GPU i bez GUI
 faster-whisper==1.2.1
 fpdf2
+python-docx
 numpy
 pytest
 ruff
