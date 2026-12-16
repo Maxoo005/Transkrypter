@@ -8,4 +8,5 @@ sherpa-onnx
 tkinterdnd2
 pyinstaller
 python-docx
+qrcode
 sounddevice
