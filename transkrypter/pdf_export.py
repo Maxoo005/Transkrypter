@@ -149,7 +149,7 @@ def export_pdf(tr: Transcript, out: Path, title: str, timestamps: bool = True, n
     pdf.add_font("Body", "", str(regular))
     pdf.add_font("Body", "B", str(bold))
     pdf.set_title(title)
-    pdf.set_creator("Transkrypter")
+    pdf.set_creator("Transkrypt")
     pdf.add_page()
 
     pdf.set_font("Body", "B", 18)

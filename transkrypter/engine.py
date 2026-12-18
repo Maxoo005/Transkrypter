@@ -41,6 +41,7 @@ from faster_whisper.audio import decode_audio  # noqa: E402
 
 from .diarize import DiarizationCancelled, SpeakerLookup, diarize_isolated  # noqa: E402
 
+# folder danych zostaje pod starą nazwą – po zmianie nazwy aplikacji nic się nie gubi
 APP_DIR = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "Transkrypter"
 MODELS_DIR = APP_DIR / "models"
 
