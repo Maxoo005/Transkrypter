@@ -3,7 +3,7 @@ import sys
 
 
 def selftest(audio: str, out_pdf: str) -> None:
-    """Tryb diagnostyczny: Transkrypter.exe --selftest nagranie.wav wynik.pdf"""
+    """Tryb diagnostyczny: Transkrypt.exe --selftest nagranie.wav wynik.pdf"""
     import threading
     import traceback
     from pathlib import Path
