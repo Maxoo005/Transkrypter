@@ -58,14 +58,45 @@ def diarize(
         raise RuntimeError("Błędna konfiguracja modeli rozpoznawania mówców.")
     sd = sherpa_onnx.OfflineSpeakerDiarization(config)
 
+    auto = not num_speakers
+    share = 0.85 if auto else 1.0  # przy trybie automatycznym ostatnie 15% postępu to drugie przejście
+
     def cb(done: int, total: int) -> int:
-        on_progress(done / total if total else 0.0)
+        on_progress(share * done / total if total else 0.0)
         return 1 if cancel.is_set() else 0
 
     result = sd.process(samples, callback=cb).sort_by_start_time()
     spans = [SpeakerSpan(r.start, r.end, r.speaker) for r in result]
-    # przy automatycznej liczbie osób usuwamy "okruchy"; podanej liczby osób nie ruszamy
-    return absorb_small_speakers(spans) if not num_speakers else spans
+    if not auto:  # podanej liczby osób nie ruszamy
+        return spans
+    # drugie przejście: łączymy osoby o tym samym głosie, potem usuwamy „okruchy”
+    embeddings = _span_embeddings(samples, spans, d / "embedding.onnx", threads, on_progress, share, cancel)
+    on_progress(1.0)
+    return absorb_small_speakers(merge_similar_speakers(spans, embeddings))
+
+
+def _span_embeddings(samples, spans, model: Path, threads: int, on_progress, start: float, cancel):
+    """Znormalizowany odcisk głosu każdego fragmentu dłuższego niż MIN_EMBED_SECONDS (krótsze: None)."""
+    import sherpa_onnx
+
+    ex = sherpa_onnx.SpeakerEmbeddingExtractor(
+        sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(model), num_threads=threads))
+    out: list[np.ndarray | None] = []
+    for i, s in enumerate(spans):
+        if cancel.is_set():
+            return [None] * len(spans)
+        if s.end - s.start < MIN_EMBED_SECONDS:
+            out.append(None)
+            continue
+        stream = ex.create_stream()
+        stream.accept_waveform(16000, samples[int(s.start * 16000):int(s.end * 16000)])
+        stream.input_finished()
+        v = np.asarray(ex.compute(stream), dtype=np.float32)
+        n = float(np.linalg.norm(v))
+        out.append(v / n if n else None)
+        if i % 20 == 0:
+            on_progress(start + (1 - start) * i / max(1, len(spans)))
+    return out
 
 
 def _child(audio_file: str, num_speakers: int | None, out, stop) -> None:
@@ -139,7 +170,9 @@ def diarize_isolated(
 
 
 CLUSTER_THRESHOLD = 0.8
-MERGE_THRESHOLD = 0.75  # wstępnie – do strojenia na nagraniach
+# odciski głosu podobniejsze niż próg = ta sama osoba. 0.65 dobrane na 4 nagraniach: czyste (wykład, rozmowa)
+# bez zmian, a zaszumione nagrania z zajęć z 7 -> 2 i z 24 -> ~7 osób, zgodnie z tym, ile osób naprawdę mówiło
+MERGE_THRESHOLD = 0.65
 REASSIGN_MARGIN = 0.10
 MIN_EMBED_SECONDS = 1.0
 MIN_SPEAKER_SECONDS = 10.0
