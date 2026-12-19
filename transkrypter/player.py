@@ -58,10 +58,12 @@ class AudioPlayer:
         self._thread = None
 
     def _run(self, path: Path, start: float, speed: float, stop: threading.Event) -> None:
-        import av
-        import sounddevice as sd
-
         try:
+            # importy w środku try: brak sounddevice/PortAudio też ma trafić do on_error i on_stop,
+            # inaczej wątek ginie po cichu, a interfejs czeka na koniec odtwarzania w nieskończoność
+            import av
+            import sounddevice as sd
+
             with av.open(str(path)) as container:
                 stream = container.streams.audio[0]
                 if start > 0 and stream.time_base:
