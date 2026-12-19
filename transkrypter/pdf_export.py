@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import os
 import re
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -31,12 +32,21 @@ def speaker_color(i: int) -> tuple[int, int, int]:
     return SPEAKER_COLORS[i % len(SPEAKER_COLORS)]
 
 
+def _bundled_fonts_dir() -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    return base / "assets" / "fonts"
+
+
 def _find_fonts() -> tuple[Path, Path]:
     fonts_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
     for regular, bold in FONT_CANDIDATES:
         r, b = fonts_dir / regular, fonts_dir / bold
         if r.exists() and b.exists():
             return r, b
+    # bez czcionek Windows (np. Linux w CI) – czcionka dołączona do aplikacji, też z polskimi znakami
+    r, b = _bundled_fonts_dir() / "TranskryptSans.ttf", _bundled_fonts_dir() / "TranskryptSans-SemiBold.ttf"
+    if r.exists() and b.exists():
+        return r, b
     raise FileNotFoundError("Nie znaleziono czcionki TTF z polskimi znakami (Arial/Segoe UI).")
 
 
